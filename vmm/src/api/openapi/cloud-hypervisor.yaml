@@ -1103,6 +1103,9 @@ components:
           format: int16
         id:
           type: string
+        cache_size:
+          type: integer
+          format: int64
 
     GenericVhostUserConfig:
       required:

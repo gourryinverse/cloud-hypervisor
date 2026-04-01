@@ -469,6 +469,8 @@ pub struct FsConfig {
     pub id: Option<String>,
     #[serde(default)]
     pub pci_segment: u16,
+    #[serde(default)]
+    pub cache_size: Option<u64>,
 }
 
 pub fn default_fsconfig_num_queues() -> usize {
