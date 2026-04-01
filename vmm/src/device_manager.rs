@@ -78,8 +78,8 @@ use hypervisor::IoEventAddress;
 #[cfg(target_arch = "aarch64")]
 use hypervisor::arch::aarch64::regs::AARCH64_PMU_IRQ;
 use libc::{
-    MAP_NORESERVE, MAP_PRIVATE, MAP_SHARED, O_TMPFILE, PROT_READ, PROT_WRITE, TCSANOW, tcsetattr,
-    termios,
+    MAP_ANONYMOUS, MAP_NORESERVE, MAP_PRIVATE, MAP_SHARED, O_TMPFILE, PROT_NONE, PROT_READ,
+    PROT_WRITE, TCSANOW, tcsetattr, termios,
 };
 use log::{debug, error, info, warn};
 use pci::{
@@ -3206,6 +3206,57 @@ impl DeviceManager {
         let mut node = device_node!(id);
 
         if let Some(fs_socket) = fs_cfg.socket.to_str() {
+            // Allocate DAX cache window if cache_size is set
+            let cache = if let Some(cache_size) = fs_cfg.cache_size.filter(|&s| s > 0) {
+                let region_size = cache_size as usize;
+
+                let region_base = self.pci_segments[fs_cfg.pci_segment as usize]
+                    .mem64_allocator
+                    .lock()
+                    .unwrap()
+                    .allocate(None, region_size as GuestUsize, Some(0x0020_0000))
+                    .ok_or(DeviceManagerError::FsRangeAllocation)?;
+
+                let mmap_region = MmapRegion::build(
+                    None,
+                    region_size,
+                    PROT_NONE,
+                    MAP_ANONYMOUS | MAP_SHARED | MAP_NORESERVE,
+                )
+                .map_err(DeviceManagerError::NewMmapRegion)?;
+                let host_addr = mmap_region.as_ptr();
+
+                // SAFETY: host_addr points to region_size bytes of mmap-allocated memory.
+                let mem_slot = unsafe {
+                    self.memory_manager
+                        .lock()
+                        .unwrap()
+                        .create_userspace_mapping(
+                            region_base.raw_value(),
+                            region_size,
+                            host_addr,
+                            false,
+                            false,
+                            false,
+                        )
+                        .map_err(DeviceManagerError::MemoryManager)
+                }?;
+
+                let shm_list = virtio_devices::VirtioSharedMemoryList {
+                    mem_slot,
+                    addr: region_base,
+                    mapping: Arc::new(mmap_region),
+                    region_list: vec![virtio_devices::VirtioSharedMemory {
+                        offset: 0,
+                        len: cache_size,
+                    }],
+                };
+
+                Some(shm_list)
+            } else {
+                None
+            };
+
             let virtio_fs_device = Arc::new(Mutex::new(
                 virtio_devices::vhost_user::Fs::new(
                     id.clone(),
@@ -3213,7 +3264,7 @@ impl DeviceManager {
                     &fs_cfg.tag,
                     fs_cfg.num_queues,
                     fs_cfg.queue_size,
-                    None,
+                    cache,
                     self.seccomp_action.clone(),
                     self.exit_evt
                         .try_clone()
