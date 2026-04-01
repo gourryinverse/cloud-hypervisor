@@ -1,17 +1,22 @@
 // Copyright 2019 Intel Corporation. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+use std::os::unix::io::AsRawFd;
 use std::result;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Barrier, Mutex};
 
 use event_monitor::event;
-use log::{error, info};
+use log::{error, info, warn};
 use seccompiler::SeccompAction;
 use serde::{Deserialize, Serialize};
 use serde_with::{Bytes, serde_as};
-use vhost::vhost_user::message::{VhostUserProtocolFeatures, VhostUserVirtioFeatures};
-use vhost::vhost_user::{FrontendReqHandler, VhostUserFrontend, VhostUserFrontendReqHandler};
+use vhost::vhost_user::message::{
+    VhostUserMMap, VhostUserMMapFlags, VhostUserProtocolFeatures, VhostUserVirtioFeatures,
+};
+use vhost::vhost_user::{
+    FrontendReqHandler, HandlerResult, VhostUserFrontend, VhostUserFrontendReqHandler,
+};
 use vm_device::UserspaceMapping;
 use vm_memory::{ByteValued, GuestMemoryAtomic};
 use vm_migration::protocol::MemoryRangeTable;
@@ -33,8 +38,84 @@ const DEFAULT_QUEUE_NUMBER: usize = 2;
 
 pub type State = VhostUserState<VirtioFsConfig>;
 
-struct BackendReqHandler {}
-impl VhostUserFrontendReqHandler for BackendReqHandler {}
+struct FsBackendHandler {
+    cache_region: Arc<MmapRegion>,
+    cache_size: u64,
+}
+
+impl VhostUserFrontendReqHandler for FsBackendHandler {
+    fn shmem_map(&self, req: &VhostUserMMap, fd: &dyn AsRawFd) -> HandlerResult<u64> {
+        if req.shmid != 0 {
+            return Err(std::io::Error::from_raw_os_error(libc::EINVAL));
+        }
+
+        let flags = VhostUserMMapFlags::from_bits_truncate(req.flags);
+        let shm_offset = req.shm_offset;
+        let len = req.len;
+        let fd_offset = req.fd_offset;
+
+        if shm_offset.checked_add(len).is_none() || shm_offset + len > self.cache_size {
+            return Err(std::io::Error::from_raw_os_error(libc::EINVAL));
+        }
+
+        let mut prot = libc::PROT_READ;
+        if flags.contains(VhostUserMMapFlags::WRITABLE) {
+            prot |= libc::PROT_WRITE;
+        }
+
+        // SAFETY: We are mapping into a region we own (the DAX cache window),
+        // with MAP_FIXED to place the mapping at the correct offset. The
+        // cache_region pointer plus shm_offset is within our allocated region.
+        let ret = unsafe {
+            libc::mmap(
+                self.cache_region.as_ptr().add(shm_offset as usize) as *mut libc::c_void,
+                len as usize,
+                prot,
+                libc::MAP_SHARED | libc::MAP_FIXED,
+                fd.as_raw_fd(),
+                fd_offset as libc::off_t,
+            )
+        };
+
+        if ret == libc::MAP_FAILED {
+            return Err(std::io::Error::last_os_error());
+        }
+
+        Ok(0)
+    }
+
+    fn shmem_unmap(&self, req: &VhostUserMMap) -> HandlerResult<u64> {
+        if req.shmid != 0 {
+            return Err(std::io::Error::from_raw_os_error(libc::EINVAL));
+        }
+
+        let shm_offset = req.shm_offset;
+        let len = req.len;
+
+        if shm_offset.checked_add(len).is_none() || shm_offset + len > self.cache_size {
+            return Err(std::io::Error::from_raw_os_error(libc::EINVAL));
+        }
+
+        // SAFETY: We replace the mapping with an anonymous PROT_NONE region,
+        // effectively unmapping the file-backed pages from the DAX window.
+        let ret = unsafe {
+            libc::mmap(
+                self.cache_region.as_ptr().add(shm_offset as usize) as *mut libc::c_void,
+                len as usize,
+                libc::PROT_NONE,
+                libc::MAP_ANONYMOUS | libc::MAP_PRIVATE | libc::MAP_FIXED,
+                -1,
+                0,
+            )
+        };
+
+        if ret == libc::MAP_FAILED {
+            return Err(std::io::Error::last_os_error());
+        }
+
+        Ok(0)
+    }
+}
 
 pub const VIRTIO_FS_TAG_LEN: usize = 36;
 #[serde_as]
@@ -62,9 +143,7 @@ pub struct Fs {
     vu_common: VhostUserCommon,
     id: String,
     config: VirtioFsConfig,
-    // Hold ownership of the memory that is allocated for the device
-    // which will be automatically dropped when the device is dropped
-    cache: Option<(VirtioSharedMemoryList, MmapRegion)>,
+    cache: Option<VirtioSharedMemoryList>,
     seccomp_action: SeccompAction,
     guest_memory: Option<GuestMemoryAtomic<GuestMemoryMmap>>,
     exit_evt: EventFd,
@@ -80,7 +159,7 @@ impl Fs {
         tag: &str,
         req_num_queues: usize,
         queue_size: u16,
-        cache: Option<(VirtioSharedMemoryList, MmapRegion)>,
+        cache: Option<VirtioSharedMemoryList>,
         seccomp_action: SeccompAction,
         exit_evt: EventFd,
         iommu: bool,
@@ -314,15 +393,15 @@ impl VirtioDevice for Fs {
     }
 
     fn get_shm_regions(&self) -> Option<VirtioSharedMemoryList> {
-        self.cache.as_ref().map(|cache| cache.0.clone())
+        self.cache.clone()
     }
 
     fn set_shm_regions(
         &mut self,
         shm_regions: VirtioSharedMemoryList,
     ) -> std::result::Result<(), crate::Error> {
-        if let Some(cache) = self.cache.as_mut() {
-            cache.0 = shm_regions;
+        if self.cache.is_some() {
+            self.cache = Some(shm_regions);
             Ok(())
         } else {
             Err(crate::Error::SetShmRegionsNotSupported)
@@ -340,9 +419,9 @@ impl VirtioDevice for Fs {
         let mut mappings = Vec::new();
         if let Some(cache) = self.cache.as_ref() {
             mappings.push(UserspaceMapping {
-                mem_slot: cache.0.mem_slot,
-                addr: cache.0.addr,
-                mapping: cache.0.mapping.clone(),
+                mem_slot: cache.mem_slot,
+                addr: cache.addr,
+                mapping: cache.mapping.clone(),
                 mergeable: false,
             });
         }
