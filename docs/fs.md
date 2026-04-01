@@ -94,5 +94,58 @@ Cloud Hypervisor command line, which happens to be `myfs` in this example.
 
 ## DAX feature
 
-Given the DAX feature is not stable yet from a daemon standpoint, it is not
-available in Cloud Hypervisor.
+DAX (Direct Access) allows the guest to directly map host page cache pages
+into its address space through a shared memory PCI BAR, bypassing the FUSE
+read/write data path. This provides two key benefits:
+
+1. **Reduced memory overhead** — the guest does not maintain its own page cache
+   copy of file data; it accesses the host page cache directly.
+2. **Cross-guest page cache deduplication** — when multiple guests access the
+   same files from the same host filesystem via DAX, they share the same
+   physical host pages.
+
+### Enabling DAX
+
+Add `cache_size` to the `--fs` option to allocate a DAX cache window:
+
+```bash
+./cloud-hypervisor \
+    --cpus boot=4 \
+    --memory size=4G,shared=on \
+    --disk path=guest-root.raw \
+    --fs tag=myfs,socket=/tmp/virtiofs,num_queues=4,cache_size=8G
+```
+
+The `cache_size` parameter specifies the size of the DAX window (the shared
+memory region mapped as PCI BAR 2). Human-readable sizes are supported (e.g.
+`512M`, `8G`). When `cache_size` is not specified or set to 0, DAX is disabled
+and the traditional FUSE data path is used.
+
+The virtiofsd daemon should be started with `--cache=always` when using DAX:
+
+```bash
+./virtiofsd \
+    --socket-path=/tmp/virtiofs \
+    --shared-dir=/path/to/shared \
+    --cache=always
+```
+
+### Guest-side configuration
+
+The guest kernel must support virtiofs DAX (`CONFIG_VIRTIO_FS=y` or `=m`,
+available since Linux 5.10). Mount with the `dax=always` option:
+
+```bash
+mount -t virtiofs -o dax=always myfs /mnt/shared
+```
+
+The `dax=inode` option (Linux 5.15+) can be used instead to let the filesystem
+decide per-inode whether to use DAX.
+
+### DAX window sizing
+
+The `cache_size` determines the maximum amount of file data that can be
+simultaneously mapped into the guest. If the guest's working set exceeds this
+size, virtiofsd will evict older mappings to make room. Choose a size that
+accommodates the expected working set — larger windows reduce eviction
+overhead but consume more guest physical address space.
