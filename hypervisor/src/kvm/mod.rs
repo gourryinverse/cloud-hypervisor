@@ -45,6 +45,11 @@ use log::debug;
 use log::warn;
 use vmm_sys_util::eventfd::EventFd;
 
+/// Machine type flag of a pKVM protected VM (include/uapi/linux/kvm.h), not
+/// yet in kvm-bindings.
+#[cfg(feature = "pkvm")]
+const KVM_VM_TYPE_ARM_PROTECTED: u64 = 1 << 31;
+
 #[cfg(target_arch = "aarch64")]
 use crate::aarch64::gic::KvmGicV3Its;
 #[cfg(target_arch = "aarch64")]
@@ -1501,6 +1506,11 @@ impl hypervisor::Hypervisor for KvmHypervisor {
         #[cfg(target_arch = "aarch64")]
         if self.kvm.check_extension(Cap::ArmVmIPASize) {
             vm_type = self.kvm.get_host_ipa_limit().try_into().unwrap();
+        }
+
+        #[cfg(feature = "pkvm")]
+        if matches!(_config.cvm, Some(crate::CvmConfig::Pkvm)) {
+            vm_type |= KVM_VM_TYPE_ARM_PROTECTED;
         }
 
         #[cfg(target_arch = "x86_64")]
