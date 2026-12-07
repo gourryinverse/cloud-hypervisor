@@ -2656,8 +2656,16 @@ impl DeviceManager {
             },
         );
 
-        self.cmdline_additions
-            .push(format!("earlycon=pl011,mmio,0x{:08x}", addr.0));
+        // A pKVM protected guest maps the earlycon UART through the fixmap,
+        // which its MMIO guard does not register: the first access aborts.
+        #[cfg(feature = "pkvm")]
+        let earlycon = !self.config.lock().unwrap().is_pkvm_enabled();
+        #[cfg(not(feature = "pkvm"))]
+        let earlycon = true;
+        if earlycon {
+            self.cmdline_additions
+                .push(format!("earlycon=pl011,mmio,0x{:08x}", addr.0));
+        }
 
         // Fill the device tree with a new node. In case of restore, we
         // know there is nothing to do, so we can simply override the
