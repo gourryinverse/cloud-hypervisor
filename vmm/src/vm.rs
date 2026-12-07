@@ -706,6 +706,13 @@ impl Vm {
                 return true;
             }
         }
+        // The host only reaches the pages that a pKVM protected guest
+        // shares: virtio drivers must go through the DMA API, which bounces
+        // through shared buffers.
+        #[cfg(feature = "pkvm")]
+        if _config.lock().unwrap().is_pkvm_enabled() {
+            return true;
+        }
         false
     }
 
@@ -1370,6 +1377,15 @@ impl Vm {
                 .map_err(Error::MemoryManager)?
             }
         };
+
+        #[cfg(feature = "pkvm")]
+        if vm_config.lock().unwrap().is_pkvm_enabled() {
+            memory_manager
+                .lock()
+                .unwrap()
+                .dontfork_guest_memory()
+                .map_err(Error::MemoryManager)?;
+        }
 
         Vm::new_from_memory_manager(
             vm_config,

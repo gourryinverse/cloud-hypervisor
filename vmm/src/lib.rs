@@ -2638,6 +2638,12 @@ impl RequestHandler for Vmm {
     }
 
     fn vm_snapshot(&mut self, destination_url: &str) -> result::Result<(), VmError> {
+        #[cfg(feature = "pkvm")]
+        if self.vm_config.as_ref().is_some_and(|c| c.lock().unwrap().is_pkvm_enabled()) {
+            return Err(VmError::Snapshot(MigratableError::Snapshot(anyhow!(
+                "Snapshots are not supported with pKVM: the host cannot read guest memory"
+            ))));
+        }
         match self.vm {
             VmOwnership::Owned(ref mut vm) => {
                 if vm.restoring() {
@@ -3475,6 +3481,12 @@ impl RequestHandler for Vmm {
         &mut self,
         send_data_migration: VmSendMigrationData,
     ) -> result::Result<(), MigratableError> {
+        #[cfg(feature = "pkvm")]
+        if self.vm_config.as_ref().is_some_and(|c| c.lock().unwrap().is_pkvm_enabled()) {
+            return Err(MigratableError::MigrateSend(anyhow!(
+                "Migration is not supported with pKVM: the host cannot read guest memory"
+            )));
+        }
         match self.vm {
             VmOwnership::Owned(ref vm) => {
                 if vm.restoring() {

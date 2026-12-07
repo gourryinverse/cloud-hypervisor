@@ -496,6 +496,11 @@ pub struct MemoryManager {
 
 #[derive(Error, Debug)]
 pub enum Error {
+    /// Failed to exclude guest RAM from forked children.
+    #[cfg(feature = "pkvm")]
+    #[error("Failed to exclude guest RAM from forked children")]
+    DontForkGuestMemory(#[source] io::Error),
+
     /// Failed to create shared file.
     #[error("Failed to create shared file")]
     SharedFileCreate(#[source] io::Error),
@@ -3151,6 +3156,28 @@ impl MemoryManager {
 
     pub fn guest_memory(&self) -> GuestMemory {
         self.guest_memory.clone()
+    }
+
+    /// Keep guest RAM out of forked children. The pages of a pKVM protected
+    /// VM belong to the guest once it touched them: copying them into a child
+    /// faults in the host kernel.
+    #[cfg(feature = "pkvm")]
+    pub fn dontfork_guest_memory(&self) -> Result<(), Error> {
+        for region in self.guest_memory.memory().iter() {
+            // SAFETY: the range is a mapping of guest RAM that this memory
+            // manager owns; MADV_DONTFORK only changes how fork() treats it.
+            let ret = unsafe {
+                libc::madvise(
+                    region.as_ptr().cast(),
+                    region.len() as usize,
+                    libc::MADV_DONTFORK,
+                )
+            };
+            if ret != 0 {
+                return Err(Error::DontForkGuestMemory(io::Error::last_os_error()));
+            }
+        }
+        Ok(())
     }
 
     pub fn boot_guest_memory(&self) -> GuestRegionCollection<GuestRegion> {

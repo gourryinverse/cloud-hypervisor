@@ -516,6 +516,15 @@ pub enum ValidationError {
     #[cfg(feature = "sev_snp")]
     #[error("Passthrough devices require --platform iommufd=on with SEV-SNP")]
     SevSnpRequiresIommufd,
+    /// A virtual IOMMU is not supported with pKVM: assigned devices use the
+    /// hypervisor's pvIOMMU
+    #[cfg(feature = "pkvm")]
+    #[error("Virtual IOMMU is not supported with pKVM")]
+    PkvmNoViommu,
+    /// A feature that needs access to guest memory is not supported with pKVM
+    #[cfg(feature = "pkvm")]
+    #[error("{0} is not supported with pKVM: the host cannot access guest memory")]
+    PkvmNoMemoryAccess(&'static str),
     /// Prefault requires the eager-copy restore mode
     #[error("'prefault' requires 'memory_restore_mode=copy'")]
     InvalidRestorePrefaultWithOnDemand,
@@ -4000,6 +4009,24 @@ impl VmConfig {
         #[cfg(feature = "sev_snp")]
         if self.virtio_iommu_attached() && self.is_sev_snp_enabled() {
             return Err(ValidationError::SevSnpNoViommu);
+        }
+
+        #[cfg(feature = "pkvm")]
+        if self.is_pkvm_enabled() {
+            if self.virtio_iommu_attached() {
+                return Err(ValidationError::PkvmNoViommu);
+            }
+            if self.balloon.is_some() {
+                return Err(ValidationError::PkvmNoMemoryAccess("Memory ballooning"));
+            }
+            if self.memory.mergeable || self.memory.zones.iter().any(|z| z.mergeable) {
+                return Err(ValidationError::PkvmNoMemoryAccess("Mergeable memory"));
+            }
+            if self.memory.hotplug_size.is_some()
+                || self.memory.zones.iter().any(|z| z.hotplug_size.is_some())
+            {
+                return Err(ValidationError::PkvmNoMemoryAccess("Memory hotplug"));
+            }
         }
 
         for landlock_rule in &self.landlock_rules {
