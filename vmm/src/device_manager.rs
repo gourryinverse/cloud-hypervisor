@@ -1989,6 +1989,15 @@ impl DeviceManager {
             .unwrap()
             .nested()
             .then_some(AARCH64_GIC_MAINT_IRQ);
+        #[cfg(feature = "pkvm")]
+        let its_addr = self
+            .config
+            .lock()
+            .unwrap()
+            .is_pkvm_enabled()
+            .then_some(layout::PKVM_GIC_V3_ITS_START.raw_value());
+        #[cfg(not(feature = "pkvm"))]
+        let its_addr = None;
         let interrupt_controller: Arc<Mutex<gic::Gic>> = Arc::new(Mutex::new(
             gic::Gic::new(
                 self.config.lock().unwrap().cpus.boot_vcpus,
@@ -1996,6 +2005,7 @@ impl DeviceManager {
                     as Arc<dyn InterruptManager<GroupConfig = MsiIrqGroupConfig>>,
                 Arc::clone(&self.address_manager.vm),
                 maintenance_irq,
+                its_addr,
                 vgic_state.as_ref(),
             )
             .map_err(DeviceManagerError::CreateInterruptController)?,

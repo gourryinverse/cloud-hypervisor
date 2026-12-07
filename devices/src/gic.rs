@@ -44,6 +44,7 @@ impl Gic {
         interrupt_manager: Arc<dyn InterruptManager<GroupConfig = MsiIrqGroupConfig>>,
         vm: Arc<dyn hypervisor::Vm>,
         maintenance_irq: Option<u32>,
+        its_addr: Option<u64>,
         state: Option<&GicState>,
     ) -> Result<Gic> {
         let interrupt_source_group = interrupt_manager
@@ -55,6 +56,9 @@ impl Gic {
 
         let mut config = Gic::create_config(vcpu_count as u64, state)?;
         config.maintenance_irq = maintenance_irq;
+        if let Some(its_addr) = its_addr {
+            config.msi_addr = its_addr;
+        }
         let vgic = vm.create_vgic(&config).map_err(Error::CreateGic)?;
 
         let gic = Gic {

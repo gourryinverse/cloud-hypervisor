@@ -95,6 +95,12 @@ pub const GIC_V3_LAYOUT_MAX_VCPUS: u64 =
 pub const ACPI_IORT_RMR_MSI_IOVA_BASE: GuestAddress = MAPPED_IO_START;
 pub const ACPI_IORT_RMR_MSI_IOVA_LENGTH: u64 = 0x0010_0000;
 
+/// The ITS of a pKVM protected VM sits at the start of the same window, so
+/// that its GITS_TRANSLATER is inside the IOVA range where the pKVM pvIOMMU
+/// maps the physical doorbells: the guest then needs no IOMMU mapping for
+/// its MSIs, which the pvIOMMU would refuse.
+pub const PKVM_GIC_V3_ITS_START: GuestAddress = ACPI_IORT_RMR_MSI_IOVA_BASE;
+
 /// Legacy GICv3 Distributor start address (0x08ff_0000 ~ 0x0900_0000), used as
 /// a fallback when restoring snapshots that do not record the start address.
 pub const LEGACY_GIC_V3_DIST_START: GuestAddress = GuestAddress(0x0900_0000 - GIC_V3_DIST_SIZE);
