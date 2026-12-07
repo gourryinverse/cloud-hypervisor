@@ -1032,7 +1032,9 @@ macro_rules! platform_syntax {
 impl PlatformConfig {
     #[cfg(feature = "sev_snp")]
     pub const SYNTAX: &'static str = platform_syntax!(",vm_type=default|sev_snp");
-    #[cfg(not(feature = "sev_snp"))]
+    #[cfg(feature = "pkvm")]
+    pub const SYNTAX: &'static str = platform_syntax!(",vm_type=default|pkvm");
+    #[cfg(not(any(feature = "sev_snp", feature = "pkvm")))]
     pub const SYNTAX: &'static str = platform_syntax!();
 
     /// # Safety
@@ -1094,7 +1096,7 @@ impl PlatformConfig {
         }
         #[cfg(feature = "sev_snp")]
         parser.add("sev_snp");
-        #[cfg(feature = "sev_snp")]
+        #[cfg(any(feature = "sev_snp", feature = "pkvm"))]
         parser.add("vm_type");
         parser.parse(platform).map_err(Error::ParsePlatform)?;
 
@@ -1144,12 +1146,12 @@ impl PlatformConfig {
             warn!("Warning: --platform sev_snp is deprecated. Use vm_type=sev_snp.");
         }
 
-        #[cfg(feature = "sev_snp")]
+        #[cfg(any(feature = "sev_snp", feature = "pkvm"))]
         let vm_type = parser
             .convert::<VmType>("vm_type")
             .map_err(Error::ParsePlatform)?
             .unwrap_or_default();
-        #[cfg(not(feature = "sev_snp"))]
+        #[cfg(not(any(feature = "sev_snp", feature = "pkvm")))]
         let vm_type = VmType::default();
 
         let mut platform_config = PlatformConfig {
@@ -4290,6 +4292,11 @@ impl VmConfig {
     #[cfg(feature = "sev_snp")]
     pub fn is_sev_snp_enabled(&self) -> bool {
         self.vm_type() == Some(VmType::SevSnp)
+    }
+
+    #[cfg(feature = "pkvm")]
+    pub fn is_pkvm_enabled(&self) -> bool {
+        self.vm_type() == Some(VmType::Pkvm)
     }
 }
 

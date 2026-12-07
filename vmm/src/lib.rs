@@ -257,7 +257,12 @@ impl From<&VmConfig> for hypervisor::HypervisorVmConfig {
             cvm: _value
                 .vm_type()
                 .and_then(|vm_type| hypervisor::CvmConfig::new(vm_type, None)),
-            #[cfg(not(feature = "sev_snp"))]
+            #[cfg(all(feature = "pkvm", not(feature = "sev_snp")))]
+            cvm: _value
+                .vm_type()
+                .filter(|t| *t == hypervisor::VmType::Pkvm)
+                .map(|_| hypervisor::CvmConfig::Pkvm),
+            #[cfg(not(any(feature = "sev_snp", feature = "pkvm")))]
             cvm: None,
             #[cfg(feature = "sev_snp")]
             mem_size: _value.memory.total_size(),
