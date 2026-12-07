@@ -1275,19 +1275,17 @@ impl VfioCommon {
         if let Some(msix) = self.interrupt.msix.as_mut() {
             let msix_cap = &mut msix.cap;
 
-            // Suppose table_bir equals to pba_bir here. Am I right?
-            let (table_offset, table_size) = msix_cap.table_range();
-            if is_page_size_aligned(table_offset) || msix_cap.table_bir() != bar_id {
+            let table = msix_cap.table_range();
+            if is_page_size_aligned(table.0) || msix_cap.table_bir() != bar_id {
                 return region_size;
             }
 
-            let (pba_offset, pba_size) = msix_cap.pba_range();
-            let msix_sz = align_page_size_up(table_size + pba_size);
-            // Expand region to hold RW and trap region which both page size aligned
-            let size = cmp::max(region_size * 2, msix_sz * 2);
-            // let table starts from the middle of the region
-            msix_cap.table_set_offset((size / 2) as u32);
-            msix_cap.pba_set_offset((size / 2 + pba_offset - table_offset) as u32);
+            let pba = (msix_cap.pba_bir() == bar_id).then(|| msix_cap.pba_range());
+            let (size, table_offset, pba_offset) = relocate_msix(region_size, table, pba);
+            msix_cap.table_set_offset(table_offset as u32);
+            if let Some(pba_offset) = pba_offset {
+                msix_cap.pba_set_offset(pba_offset as u32);
+            }
 
             size
         } else {
@@ -3070,6 +3068,35 @@ const VENDOR_NVIDIA: u16 = 0x10de;
 const NVIDIA_BAR0_CONFIG_MIRROR_OFFSET: u64 = 0x88000;
 const NVIDIA_BAR0_CONFIG_MIRROR_SIZE: u64 = 0x1000;
 
+/// Where fixup_msix_region() moves the MSI-X table of a BAR of `region_size`
+/// bytes, given as (offset, size), and the PBA when it is in the same BAR: to
+/// the upper half of a BAR enlarged to at least twice its size, keeping their
+/// layout, so that the lower half maps the device and the upper half traps.
+/// The PBA may come before the table. Returns the new BAR size and the new
+/// table and PBA offsets.
+fn relocate_msix(
+    region_size: u64,
+    table: (u64, u64),
+    pba: Option<(u64, u64)>,
+) -> (u64, u64, Option<u64>) {
+    let (table_offset, table_size) = table;
+    let (start, end) = match pba {
+        Some((pba_offset, pba_size)) => (
+            table_offset.min(pba_offset),
+            (table_offset + table_size).max(pba_offset + pba_size),
+        ),
+        None => (table_offset, table_offset + table_size),
+    };
+    let size = cmp::max(region_size * 2, align_page_size_up(end - start) * 2);
+    let base = size / 2;
+
+    (
+        size,
+        base + table_offset - start,
+        pba.map(|(pba_offset, _)| base + pba_offset - start),
+    )
+}
+
 impl PciDevice for VfioPciDevice {
     fn configure_bars(
         &mut self,
@@ -3302,6 +3329,41 @@ mod tests {
     use super::*;
     use crate::PasidCap;
     use crate::configuration::COMMAND_REG_MEMORY_SPACE_MASK;
+
+    #[test]
+    fn relocate_msix_keeps_the_pba_after_the_table() {
+        let page_size = get_page_size();
+        let (size, table, pba) =
+            relocate_msix(page_size, (0x2000, 0x100), Some((0x3000, 0x10)));
+
+        assert_eq!(size, 2 * page_size);
+        assert_eq!(table, page_size);
+        assert_eq!(pba, Some(page_size + 0x1000));
+    }
+
+    #[test]
+    fn relocate_msix_keeps_a_pba_before_the_table() {
+        // As on a Samsung PM9D3a: PBA at 0x2000, table at 0x3000.
+        let page_size = get_page_size();
+        let (size, table, pba) =
+            relocate_msix(page_size, (0x3000, 257 * 16), Some((0x2000, 0x28)));
+        let pba = pba.unwrap();
+
+        // Both trap in the upper half; the lower half can map the whole BAR.
+        assert!(pba >= size / 2 && table >= size / 2);
+        assert_eq!(table - pba, 0x1000);
+        assert!(table + 257 * 16 <= size);
+    }
+
+    #[test]
+    fn relocate_msix_leaves_a_pba_in_another_bar() {
+        let page_size = get_page_size();
+        let (size, table, pba) = relocate_msix(page_size, (0x2000, 0x100), None);
+
+        assert_eq!(size, 2 * page_size);
+        assert_eq!(table, page_size);
+        assert_eq!(pba, None);
+    }
 
     #[test]
     fn find_alignment_scales_with_length() {
