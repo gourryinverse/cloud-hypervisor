@@ -44,6 +44,9 @@ const CLOCK_PHANDLE: u32 = 3;
 const GPIO_PHANDLE: u32 = 4;
 // This is a value for virtio-iommu. Now only one virtio-iommu device is supported.
 const VIRTIO_IOMMU_PHANDLE: u32 = 5;
+// The pvIOMMU nodes of a pKVM protected VM take the phandles from this one up,
+// above those of the vCPUs and their caches.
+const FIRST_PVIOMMU_PHANDLE: u32 = 0x10000;
 // NOTE: Keep FIRST_VCPU_PHANDLE the last PHANDLE defined.
 // This is a value for uniquely identifying the FDT node containing the first vCPU.
 // The last number of vCPU phandle depends on the number of vCPUs.
@@ -93,6 +96,38 @@ pub enum Error {
 }
 type Result<T> = result::Result<T, Error>;
 
+/// A device assigned to a pKVM protected VM. Its DMA goes through the
+/// hypervisor's pvIOMMU, which names it by a pvIOMMU ID and a virtual stream
+/// ID (Documentation/virt/kvm/arm/pviommu.rst in Linux).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PviommuEndpoint {
+    /// PCI segment of the device in the guest
+    pub guest_segment: u16,
+    /// Requester ID (bus, device, function) of the device in the guest
+    pub guest_rid: u16,
+    /// pvIOMMU ID of the endpoint
+    pub pviommu_id: u32,
+    /// Virtual stream ID of the endpoint
+    pub vsid: u32,
+}
+
+fn pviommu_phandle(ids: &[u32], id: u32) -> u32 {
+    FIRST_PVIOMMU_PHANDLE + ids.iter().position(|i| *i == id).unwrap() as u32
+}
+
+/// Add a "pkvm,pviommu" node for each pvIOMMU that the assigned devices use.
+fn create_pviommu_nodes(fdt: &mut FdtWriter, ids: &[u32]) -> FdtWriterResult<()> {
+    for &id in ids {
+        let node = fdt.begin_node(&format!("pviommu{id}"))?;
+        fdt.property_string("compatible", "pkvm,pviommu")?;
+        fdt.property_u32("id", id)?;
+        fdt.property_u32("#iommu-cells", 1)?;
+        fdt.property_u32("phandle", pviommu_phandle(ids, id))?;
+        fdt.end_node(node)?;
+    }
+    Ok(())
+}
+
 /// Creates the flattened device tree for this aarch64 VM.
 #[expect(clippy::too_many_arguments)]
 pub fn create_fdt<T: DeviceInfoForFdt + Clone + Debug, S: BuildHasher, M: GuestMemoryBackend>(
@@ -106,6 +141,7 @@ pub fn create_fdt<T: DeviceInfoForFdt + Clone + Debug, S: BuildHasher, M: GuestM
     pci_space_info: &[PciSpaceInfo],
     numa_nodes: &NumaNodes,
     virtio_iommu_devices: Option<(u32, &[u32])>,
+    pviommu_endpoints: &[PviommuEndpoint],
     pmu_supported: bool,
     nested: bool,
     uefi_mmap_size: Option<u32>,
@@ -138,7 +174,17 @@ pub fn create_fdt<T: DeviceInfoForFdt + Clone + Debug, S: BuildHasher, M: GuestM
     create_clock_node(&mut fdt)?;
     create_psci_node(&mut fdt, nested)?;
     create_devices_node(&mut fdt, device_info)?;
-    create_pci_nodes(&mut fdt, pci_space_info, virtio_iommu_devices)?;
+    let mut pviommu_ids: Vec<u32> = pviommu_endpoints.iter().map(|e| e.pviommu_id).collect();
+    pviommu_ids.sort_unstable();
+    pviommu_ids.dedup();
+    create_pviommu_nodes(&mut fdt, &pviommu_ids)?;
+    create_pci_nodes(
+        &mut fdt,
+        pci_space_info,
+        virtio_iommu_devices,
+        pviommu_endpoints,
+        &pviommu_ids,
+    )?;
     if numa_nodes.len() > 1 {
         create_distance_map_node(&mut fdt, numa_nodes)?;
     }
@@ -803,6 +849,8 @@ fn create_pci_nodes(
     fdt: &mut FdtWriter,
     pci_device_info: &[PciSpaceInfo],
     virtio_iommu_devices: Option<(u32, &[u32])>,
+    pviommu_endpoints: &[PviommuEndpoint],
+    pviommu_ids: &[u32],
 ) -> FdtWriterResult<()> {
     // Add node for PCIe controller.
     // See Documentation/devicetree/bindings/pci/host-generic-pci.txt in the kernel
@@ -938,6 +986,23 @@ fn create_pci_nodes(
 
                 fdt.end_node(virtio_iommu_node)?;
             }
+        }
+
+        // See kernel document Documentation/devicetree/bindings/iommu/pkvm,pviommu.yaml.
+        let pviommu_map: Vec<u32> = pviommu_endpoints
+            .iter()
+            .filter(|e| e.guest_segment == pci_device_info_elem.pci_segment_id)
+            .flat_map(|e| {
+                [
+                    e.guest_rid.into(),
+                    pviommu_phandle(pviommu_ids, e.pviommu_id),
+                    e.vsid,
+                    1,
+                ]
+            })
+            .collect();
+        if !pviommu_map.is_empty() {
+            fdt.property_array_u32("iommu-map", &pviommu_map)?;
         }
 
         fdt.end_node(pci_node)?;

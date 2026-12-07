@@ -211,6 +211,12 @@ const VIRTIO_PCI_DEVICE_NAME_PREFIX: &str = "_virtio-pci";
 /// Errors associated with device manager
 #[derive(Error, Debug)]
 pub enum DeviceManagerError {
+    /// The host PCI address of a device assigned to a pKVM protected VM is
+    /// unknown: it must be given by its sysfs path
+    #[cfg(feature = "pkvm")]
+    #[error("Device assigned to a pKVM protected VM needs a sysfs path, not {0:?}")]
+    PkvmHostAddress(PathBuf),
+
     /// Cannot create EventFd.
     #[error("Cannot create EventFd")]
     EventFd(#[source] io::Error),
@@ -1156,6 +1162,11 @@ pub struct DeviceManager {
     // information for filling the ACPI VIOT table.
     iommu_attached_devices: Option<(PciBdf, Vec<PciBdf>)>,
 
+    // Devices assigned to a pKVM protected VM, behind the hypervisor's
+    // pvIOMMU: they are described in the guest's device tree.
+    #[cfg(feature = "pkvm")]
+    pviommu_endpoints: Vec<arch::aarch64::fdt::PviommuEndpoint>,
+
     // Emulated SMMUv3s, keyed by the physical SMMUv3 they sit on top of, as
     // one is created per physical SMMUv3.
     #[cfg(target_arch = "aarch64")]
@@ -1517,6 +1528,8 @@ impl DeviceManager {
             iommu_device: None,
             iommu_mapping: None,
             iommu_attached_devices: None,
+            #[cfg(feature = "pkvm")]
+            pviommu_endpoints: Vec::new(),
             #[cfg(target_arch = "aarch64")]
             smmuv3s: BTreeMap::new(),
             pci_segments: pci_segments.into_boxed_slice(),
@@ -4633,6 +4646,12 @@ impl DeviceManager {
         };
         let vfio_device = Arc::new(vfio_device);
 
+        #[cfg(feature = "pkvm")]
+        if self.config.lock().unwrap().is_pkvm_enabled() {
+            let endpoint = Self::pviommu_endpoint(pci_device_bdf, &device_path)?;
+            self.pviommu_endpoints.push(endpoint);
+        }
+
         if let Some(dev_id) = vfio_device.iommufd_dev_id() {
             device_cfg.iommufd_dev_id = Some(dev_id);
         }
@@ -6022,6 +6041,48 @@ impl DeviceManager {
 
     pub fn iommu_attached_devices(&self) -> &Option<(PciBdf, Vec<PciBdf>)> {
         &self.iommu_attached_devices
+    }
+
+    /// The pvIOMMU endpoint of a PCI function assigned to a pKVM protected
+    /// VM. KVM assigns the function when its VFIO file is added to the
+    /// KVM-VFIO device, and the hypervisor names it by its host PCI segment
+    /// (pvIOMMU ID) and host requester ID (vSID).
+    #[cfg(feature = "pkvm")]
+    fn pviommu_endpoint(
+        guest_bdf: PciBdf,
+        sysfs_path: &Path,
+    ) -> DeviceManagerResult<arch::aarch64::fdt::PviommuEndpoint> {
+        let host_bdf = sysfs_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| {
+                let b = n.as_bytes();
+                b.len() == 12 && b[4] == b':' && b[7] == b':' && b[10] == b'.'
+            })
+            .and_then(|n| n.parse::<PciBdf>().ok())
+            .ok_or_else(|| DeviceManagerError::PkvmHostAddress(sysfs_path.to_path_buf()))?;
+        let rid = |bdf: PciBdf| {
+            (u16::from(bdf.bus()) << 8) | (u16::from(bdf.device()) << 3) | u16::from(bdf.function())
+        };
+        Ok(arch::aarch64::fdt::PviommuEndpoint {
+            guest_segment: guest_bdf.segment(),
+            guest_rid: rid(guest_bdf),
+            pviommu_id: host_bdf.segment().into(),
+            vsid: rid(host_bdf).into(),
+        })
+    }
+
+    /// Devices assigned to a pKVM protected VM.
+    #[cfg(target_arch = "aarch64")]
+    pub fn pviommu_endpoints(&self) -> &[arch::aarch64::fdt::PviommuEndpoint] {
+        #[cfg(feature = "pkvm")]
+        {
+            &self.pviommu_endpoints
+        }
+        #[cfg(not(feature = "pkvm"))]
+        {
+            &[]
+        }
     }
 
     /// ACPI description of each emulated SMMUv3.

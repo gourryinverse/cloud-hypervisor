@@ -1894,6 +1894,8 @@ impl Vm {
                 )
             });
 
+        let pviommu_endpoints = self.device_manager.lock().unwrap().pviommu_endpoints().to_vec();
+
         let vgic = self
             .device_manager
             .lock()
@@ -1941,6 +1943,7 @@ impl Vm {
             virtio_iommu_devices
                 .as_ref()
                 .map(|(v, ids)| (*v, ids.as_slice())),
+            &pviommu_endpoints,
             &vgic,
             &self.numa_nodes,
             pmu_supported,
@@ -3487,6 +3490,7 @@ mod tests {
             &Vec::new(),
             &BTreeMap::new(),
             None,
+            &[],
             true,
             false,
             None,
