@@ -4218,6 +4218,20 @@ impl DeviceManager {
         self.add_vfio_device(device_cfg, snapshot)
     }
 
+    /// Whether VFIO device BARs are mapped into the host IOMMU address space
+    /// for peer-to-peer DMA.
+    fn vfio_p2p_dma(&self) -> bool {
+        let config = self.config.lock().unwrap();
+        // The pKVM hypervisor owns the DMA translation of the devices
+        // assigned to a protected VM and takes their BARs from host DMA: host
+        // IOMMU mappings of the BARs fail.
+        #[cfg(feature = "pkvm")]
+        if config.is_pkvm_enabled() {
+            return false;
+        }
+        config.platform.as_ref().is_none_or(|p| p.vfio_p2p_dma)
+    }
+
     fn create_vfio_context(&self) -> DeviceManagerResult<Arc<VfioContext>> {
         let passthrough_device = self
             .passthrough_device
@@ -4228,13 +4242,10 @@ impl DeviceManager {
             .try_clone()
             .map_err(DeviceManagerError::VfioCreate)?;
 
-        let (iommufd_on, p2p_dma) = {
+        let p2p_dma = self.vfio_p2p_dma();
+        let iommufd_on = {
             let config = self.config.lock().unwrap();
-            let platform = config.platform.as_ref();
-            (
-                platform.is_none_or(|p| p.iommufd),
-                platform.is_none_or(|p| p.vfio_p2p_dma),
-            )
+            config.platform.as_ref().is_none_or(|p| p.iommufd)
         };
 
         let ops: Arc<dyn VfioOps> = if iommufd_on {
@@ -4741,14 +4752,7 @@ impl DeviceManager {
         // the other VFIO devices so they can reach each other through
         // peer-to-peer DMA. Devices behind a virtio-iommu are left out since
         // the guest maps device BARs through the virtio-iommu on demand.
-        let p2p_dma = self
-            .config
-            .lock()
-            .unwrap()
-            .platform
-            .as_ref()
-            .is_none_or(|p| p.vfio_p2p_dma)
-            && device_cfg.pci_common.iommu != IommuType::Virtio;
+        let p2p_dma = self.vfio_p2p_dma() && device_cfg.pci_common.iommu != IommuType::Virtio;
 
         let (memory_slot_allocator, guest_memory) = {
             let mm = memory_manager.lock().unwrap();
