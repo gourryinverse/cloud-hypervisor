@@ -483,6 +483,8 @@ pub struct KvmVm {
     memory_slots: Option<Arc<RwLock<HashMap<u32, KvmMemorySlot>>>>,
     #[cfg(feature = "sev_snp")]
     memory_conversion_handler: Arc<OnceLock<Arc<dyn vm::MemoryConversionHandler>>>,
+    #[cfg(feature = "pkvm")]
+    protected: bool,
 }
 
 impl KvmVm {
@@ -585,6 +587,11 @@ impl KvmVm {
 /// let vm = hypervisor.create_vm(HypervisorVmConfig::default()).expect("new VM fd creation failed");
 /// ```
 impl vm::Vm for KvmVm {
+    #[cfg(feature = "pkvm")]
+    fn memory_regions_are_permanent(&self) -> bool {
+        self.protected
+    }
+
     #[cfg(feature = "sev_snp")]
     fn register_memory_conversion_handler(&self, handler: Arc<dyn vm::MemoryConversionHandler>) {
         self.memory_conversion_handler
@@ -1629,6 +1636,8 @@ impl hypervisor::Hypervisor for KvmHypervisor {
             Ok(Arc::new(KvmVm {
                 fd: Arc::new(fd),
                 memory_slots: None,
+                #[cfg(feature = "pkvm")]
+                protected: matches!(_config.cvm, Some(crate::CvmConfig::Pkvm)),
             }))
         }
     }

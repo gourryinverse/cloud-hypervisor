@@ -402,7 +402,13 @@ impl Drop for GuestRegion {
     fn drop(&mut self) {
         let memory_size = self.region.size();
         let userspace_addr = self.region.as_ptr();
+        // A permanent region goes away with the VM.
+        let permanent = self
+            .vm
+            .as_ref()
+            .is_some_and(|vm| vm.memory_regions_are_permanent());
         if *self.registered.get_mut().unwrap()
+            && !permanent
             && let Err(e) = self.unregister()
         {
             let err_chain = successors(Some(&e as &dyn StdError), |err| (*err).source())

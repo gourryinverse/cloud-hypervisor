@@ -282,6 +282,11 @@ pub enum MemoryVisibility {
 ///
 /// This crate provides a hypervisor-agnostic interfaces for Vm
 pub trait Vm: Send + Sync + Any {
+    /// Whether memory regions stay registered until the VM is destroyed. The
+    /// memory slots of a pKVM protected VM cannot be removed once it has run.
+    fn memory_regions_are_permanent(&self) -> bool {
+        false
+    }
     #[cfg(target_arch = "x86_64")]
     /// Sets the address of the one-page region in the VM's address space.
     fn set_identity_map_address(&self, address: u64) -> Result<()>;
