@@ -184,6 +184,7 @@ pub fn create_fdt<T: DeviceInfoForFdt + Clone + Debug, S: BuildHasher, M: GuestM
         virtio_iommu_devices,
         pviommu_endpoints,
         &pviommu_ids,
+        numa_nodes,
     )?;
     if numa_nodes.len() > 1 {
         create_distance_map_node(&mut fdt, numa_nodes)?;
@@ -851,6 +852,7 @@ fn create_pci_nodes(
     virtio_iommu_devices: Option<(u32, &[u32])>,
     pviommu_endpoints: &[PviommuEndpoint],
     pviommu_ids: &[u32],
+    numa_nodes: &NumaNodes,
 ) -> FdtWriterResult<()> {
     // Add node for PCIe controller.
     // See Documentation/devicetree/bindings/pci/host-generic-pci.txt in the kernel
@@ -939,6 +941,14 @@ fn create_pci_nodes(
             "linux,pci-domain",
             pci_device_info_elem.pci_segment_id as u32,
         )?;
+        if numa_nodes.len() > 1 {
+            if let Some((id, _)) = numa_nodes
+                .iter()
+                .find(|(_, node)| node.pci_segments.contains(&pci_device_info_elem.pci_segment_id))
+            {
+                fdt.property_u32("numa-node-id", *id)?;
+            }
+        }
         fdt.property_u32("#address-cells", 3)?;
         fdt.property_u32("#size-cells", 2)?;
         fdt.property_array_u64("reg", &reg)?;
