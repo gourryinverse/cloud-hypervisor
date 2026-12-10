@@ -4709,6 +4709,14 @@ impl DeviceManager {
             #[cfg(not(all(feature = "kvm", feature = "sev_snp", feature = "fw_cfg")))]
             let static_map_all_ram = true;
 
+            // A pKVM protected VM's devices reach its memory through the
+            // pvIOMMU, which the guest drives: the host's IOMMU domain is
+            // not used, and memory the host cannot pin, such as pKVM guest
+            // memory mapped from /dev/mem, cannot be mapped there anyway.
+            #[cfg(feature = "pkvm")]
+            let static_map_all_ram =
+                static_map_all_ram && !self.config.lock().unwrap().is_pkvm_enabled();
+
             if static_map_all_ram {
                 // Statically map all guest RAM into the IOMMU. Do not register
                 // virtio-mem regions, as they are handled directly by the
