@@ -100,8 +100,8 @@ use net_util::MacAddr;
 use pci::{
     BarReprogrammingParams, DeviceRelocation, NUM_PCI_BARS, PasidCap, PciBarConfiguration,
     PciBarRegion, PciBarRegionType, PciBdf, PciDevice, PciExpressCapability,
-    UNASSIGNED_BAR_ADDRESS, VfioBar, VfioDmaMapping, VfioPciDevice, VfioUserDmaMapping,
-    VfioUserPciDevice, VfioUserPciDeviceError,
+    PciExpressCapabilityId, UNASSIGNED_BAR_ADDRESS, VfioBar, VfioDmaMapping, VfioPciDevice,
+    VfioUserDmaMapping, VfioUserPciDevice, VfioUserPciDeviceError,
 };
 use rate_limiter::group;
 use rate_limiter::group::RateLimiterGroup;
@@ -4667,10 +4667,13 @@ impl DeviceManager {
         };
         let vfio_device = Arc::new(vfio_device);
 
+        #[allow(unused_mut)]
+        let mut pkvm_pasid_cap: Option<PasidCap> = None;
         #[cfg(feature = "pkvm")]
         if self.config.lock().unwrap().is_pkvm_enabled() {
             let endpoint = Self::pviommu_endpoint(pci_device_bdf, &device_path)?;
             self.pviommu_endpoints.push(endpoint);
+            pkvm_pasid_cap = Self::pkvm_pasid_cap(&device_path);
         }
 
         if let Some(dev_id) = vfio_device.iommufd_dev_id() {
@@ -4736,10 +4739,10 @@ impl DeviceManager {
         let pasid_cap = if smmuv3_attached {
             self.attach_vfio_to_smmuv3(device_cfg, &vfio_context, &vfio_device, pci_device_bdf)?
         } else {
-            None
+            pkvm_pasid_cap
         };
         #[cfg(not(all(target_arch = "aarch64", feature = "kvm")))]
-        let pasid_cap: Option<PasidCap> = None;
+        let pasid_cap: Option<PasidCap> = pkvm_pasid_cap;
 
         let legacy_interrupt_group =
             if let Some(legacy_interrupt_manager) = &self.legacy_interrupt_manager {
@@ -6062,6 +6065,32 @@ impl DeviceManager {
     /// KVM-VFIO device, and the hypervisor names it by its host PCI segment
     /// (pvIOMMU ID) and host requester ID (vSID).
     #[cfg(feature = "pkvm")]
+    /// The PASID capability a pKVM protected guest sees for an assigned device:
+    /// the width of the device's own capability, which VFIO hides, without
+    /// execute or privileged requests. The guest's writes stay in the VMM: the
+    /// hypervisor enables PASID in the device when the guest's pvIOMMU attaches
+    /// it with substreams.
+    #[cfg(feature = "pkvm")]
+    fn pkvm_pasid_cap(sysfs_path: &Path) -> Option<PasidCap> {
+        let cfg = std::fs::read(sysfs_path.join("config")).ok()?;
+        let dword = |off: usize| {
+            cfg.get(off..off + 4)
+                .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        };
+        let mut off = 0x100;
+        for _ in 0..(4096 / 8) {
+            let hdr = dword(off)?;
+            if hdr & 0xffff == u32::from(PciExpressCapabilityId::ProcessAddressSpaceId as u16) {
+                return Some(PasidCap::new(((dword(off + 4)? >> 8) & 0x1f) as u8, false, false));
+            }
+            off = (hdr >> 20) as usize;
+            if off < 0x100 {
+                return None;
+            }
+        }
+        None
+    }
+
     fn pviommu_endpoint(
         guest_bdf: PciBdf,
         sysfs_path: &Path,
