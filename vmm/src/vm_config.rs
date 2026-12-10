@@ -261,6 +261,11 @@ pub struct MemoryZoneConfig {
     pub size: u64,
     #[serde(default)]
     pub file: Option<PathBuf>,
+    /// Offset of the zone in `file`, for a file that holds more than the zone,
+    /// such as `/dev/mem` for memory that firmware keeps out of the host's
+    /// memory map (pKVM guest memory).
+    #[serde(default)]
+    pub offset: u64,
     #[serde(default)]
     pub shared: bool,
     #[serde(default)]

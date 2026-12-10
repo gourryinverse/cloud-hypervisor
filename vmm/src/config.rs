@@ -1235,7 +1235,7 @@ impl PlatformConfig {
 
 impl MemoryZoneConfig {
     pub const SYNTAX: &'static str = "User defined memory zone parameters \
-        \"size=<guest_memory_region_size>,file=<backing_file>,\
+        \"size=<guest_memory_region_size>,file=<backing_file>,offset=<offset_in_file>,\
         shared=on|off,\
         hugepages=on|off,hugepage_size=<hugepage_size>,\
         host_numa_node=<node_id>,\
@@ -1249,6 +1249,7 @@ impl MemoryZoneConfig {
             .add("id")
             .add("size")
             .add("file")
+            .add("offset")
             .add("shared")
             .add("hugepages")
             .add("hugepage_size")
@@ -1267,6 +1268,10 @@ impl MemoryZoneConfig {
             .unwrap_or(ByteSized(DEFAULT_MEMORY_MB << 20))
             .0;
         let file = parser.get("file").map(PathBuf::from);
+        let offset = parser
+            .convert::<ByteSized>("offset")
+            .map_err(Error::ParseMemoryZone)?
+            .map_or(0, |v| v.0);
         let shared = parser
             .convert::<Toggle>("shared")
             .map_err(Error::ParseMemoryZone)?
@@ -1312,6 +1317,7 @@ impl MemoryZoneConfig {
             id,
             size,
             file,
+            offset,
             shared,
             hugepages,
             hugepage_size,
@@ -4769,6 +4775,25 @@ pub(crate) mod tests {
                 zones: Box::new([MemoryZoneConfig {
                     id: "mem0".to_string(),
                     size: 1 << 30,
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            }
+        );
+        // A zone at an offset in its file
+        assert_eq!(
+            MemoryConfig::parse(
+                "size=0",
+                vec!["id=mem0,size=1G,file=/dev/mem,offset=4G,shared=on"]
+            )?,
+            MemoryConfig {
+                size: 0,
+                zones: Box::new([MemoryZoneConfig {
+                    id: "mem0".to_string(),
+                    size: 1 << 30,
+                    file: Some(PathBuf::from("/dev/mem")),
+                    offset: 4 << 30,
+                    shared: true,
                     ..Default::default()
                 }]),
                 ..Default::default()

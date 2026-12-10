@@ -948,7 +948,7 @@ impl MemoryManager {
                 }
                 let zone_sub_size = zone.size - zone_offset;
 
-                let file_offset = zone_offset;
+                let file_offset = zone.offset + zone_offset;
                 let region_start = ram_region
                     .0
                     .checked_add(ram_region_offset)
@@ -2257,6 +2257,7 @@ impl MemoryManager {
                 id: String::from(DEFAULT_MEMORY_ZONE),
                 size: config.size,
                 file: None,
+                offset: 0,
                 shared: config.shared,
                 hugepages: config.hugepages,
                 hugepage_size: config.hugepage_size,
