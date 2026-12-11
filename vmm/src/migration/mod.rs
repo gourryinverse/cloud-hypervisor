@@ -147,6 +147,7 @@ mod tests {
                 x_nv_gpudirect_clique: None,
                 x_exclude_mmap_bars: Box::new([]),
                 iommufd_dev_id: None,
+                vf_token: None,
             })
             .collect();
         fs::write(

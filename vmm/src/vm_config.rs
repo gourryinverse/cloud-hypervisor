@@ -924,6 +924,11 @@ pub struct DeviceConfig {
     pub x_exclude_mmap_bars: Box<[u64]>,
     #[serde(skip)]
     pub iommufd_dev_id: Option<u32>,
+    /// VFIO VF token (a UUID): set on a PF bound to vfio-pci, presented when
+    /// binding one of its VFs, so that one VM can drive the PF while another
+    /// uses its VFs.
+    #[serde(default)]
+    pub vf_token: Option<String>,
 }
 
 impl ApplyLandlock for DeviceConfig {

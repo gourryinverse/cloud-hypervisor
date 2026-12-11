@@ -1152,6 +1152,9 @@ pub struct DeviceManager {
 
     vfio_context: Weak<VfioContext>,
 
+    // The iommufd of the VFIO context, for binding a VF with a VF token.
+    iommufd_raw: std::sync::atomic::AtomicI32,
+
     // Paravirtualized IOMMU
     iommu_device: Option<Arc<Mutex<virtio_devices::Iommu>>>,
     iommu_mapping: Option<Arc<IommuMapping>>,
@@ -1525,6 +1528,7 @@ impl DeviceManager {
             legacy_interrupt_manager: None,
             passthrough_device: None,
             vfio_context: Weak::new(),
+            iommufd_raw: std::sync::atomic::AtomicI32::new(-1),
             iommu_device: None,
             iommu_mapping: None,
             iommu_attached_devices: None,
@@ -4287,6 +4291,10 @@ impl DeviceManager {
                         IommuFd::new().map_err(DeviceManagerError::IommufdCreate)?
                     }
                 };
+                self.iommufd_raw.store(
+                    std::os::fd::AsRawFd::as_raw_fd(&iommufd),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
                 let vfio_iommufd = VfioIommufd::new(Arc::new(iommufd), None, Some(Arc::new(dup)))
                     .map_err(DeviceManagerError::VfioCreate)?;
                 Arc::new(vfio_iommufd)
@@ -4638,6 +4646,18 @@ impl DeviceManager {
 
         // Devices behind an emulated SMMUv3 are attached to its vIOMMU, not the IOAS.
         let (vfio_device, device_path) = match (&device_cfg.path, device_cfg.fd.as_ref()) {
+            #[cfg(feature = "kvm")]
+            (Some(path), None) if device_cfg.vf_token.is_some() => {
+                let token = parse_vf_token(device_cfg.vf_token.as_deref().unwrap())?;
+                let vfio_device = create_vfio_device_with_token(
+                    path,
+                    &token,
+                    &vfio_ops,
+                    !smmuv3_attached,
+                    self.iommufd_raw.load(std::sync::atomic::Ordering::Relaxed),
+                )?;
+                (vfio_device, path.clone())
+            }
             (Some(path), None) => {
                 let vfio_device = VfioDevice::new(
                     path,
@@ -4807,6 +4827,11 @@ impl DeviceManager {
                 .collect(),
             device_path,
             extended_caps,
+            device_cfg.vf_token.is_some()
+                && device_cfg
+                    .path
+                    .as_ref()
+                    .is_some_and(|p| !p.join("physfn").exists()),
         )
         .map_err(DeviceManagerError::VfioPciCreate)?;
 
@@ -6724,6 +6749,104 @@ impl Drop for DeviceManager {
             let _ = unsafe { tcsetattr(stdout().lock().as_raw_fd(), TCSANOW, &termios) };
         }
     }
+}
+
+
+/// Parse a VFIO VF token, a UUID in its usual hyphenated form.
+#[cfg(feature = "kvm")]
+fn parse_vf_token(token: &str) -> DeviceManagerResult<[u8; 16]> {
+    let uuid = uuid::Uuid::parse_str(token).map_err(|_| {
+        DeviceManagerError::VfioCreate(vfio_ioctls::VfioError::InvalidPath)
+    })?;
+    Ok(*uuid.as_bytes())
+}
+
+/// Open a VFIO device with a VF token. A VF of a PF bound to vfio-pci is
+/// bound to iommufd with the PF's token; a PF has the token set once bound,
+/// so that its VFs can be used by another VM.
+#[cfg(feature = "kvm")]
+fn create_vfio_device_with_token(
+    path: &Path,
+    token: &[u8; 16],
+    vfio_ops: &Arc<dyn VfioOps>,
+    attach_ioas: bool,
+    iommufd: i32,
+) -> DeviceManagerResult<VfioDevice> {
+    use std::os::fd::AsRawFd;
+
+    const VFIO_TYPE: u32 = b';' as u32;
+    const VFIO_BASE: u32 = 100;
+    // _IO(VFIO_TYPE, VFIO_BASE + n)
+    let vfio_io = |n: u32| -> libc::c_ulong { ((VFIO_TYPE << 8) | (VFIO_BASE + n)) as libc::c_ulong };
+    let vfio_iommufd = (Arc::clone(vfio_ops) as Arc<dyn Any + Send + Sync>)
+        .downcast::<VfioIommufd>()
+        .map_err(|_| DeviceManagerError::ExpectedIommufdBackend)?;
+
+    if path.join("physfn").exists() {
+        // A VF: bind its cdev to the iommufd with the token.
+        let dir = path.join("vfio-dev");
+        let name = fs::read_dir(&dir)
+            .ok()
+            .and_then(|mut d| d.next())
+            .and_then(|e| e.ok())
+            .map(|e| e.file_name())
+            .ok_or(DeviceManagerError::VfioCreate(
+                vfio_ioctls::VfioError::InvalidVfioDev,
+            ))?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(Path::new("/dev/vfio/devices/").join(name))
+            .map_err(|e| DeviceManagerError::VfioCreate(vfio_ioctls::VfioError::OpenDeviceCdev(e)))?;
+        #[repr(C)]
+        struct BindIommufd {
+            argsz: u32,
+            flags: u32,
+            iommufd: i32,
+            out_devid: u32,
+            token_uuid_ptr: u64,
+        }
+        let mut bind = BindIommufd {
+            argsz: std::mem::size_of::<BindIommufd>() as u32,
+            flags: 1, // VFIO_DEVICE_BIND_FLAG_TOKEN
+            iommufd,
+            out_devid: 0,
+            token_uuid_ptr: token.as_ptr() as u64,
+        };
+        // SAFETY: valid fd and a properly sized, live argument.
+        let ret = unsafe { libc::ioctl(file.as_raw_fd(), vfio_io(18), &mut bind) };
+        if ret < 0 {
+            return Err(DeviceManagerError::VfioCreate(
+                vfio_ioctls::VfioError::OpenDeviceCdev(io::Error::last_os_error()),
+            ));
+        }
+        return VfioDevice::new_from_bound_fd(file, vfio_iommufd, attach_ioas)
+            .map_err(DeviceManagerError::VfioCreate);
+    }
+
+    // A PF: bind as usual, then set the token its VFs' users present.
+    let vfio_device = VfioDevice::new(path, Arc::clone(vfio_ops), attach_ioas)
+        .map_err(DeviceManagerError::VfioCreate)?;
+    #[repr(C)]
+    struct FeatureToken {
+        argsz: u32,
+        flags: u32,
+        uuid: [u8; 16],
+    }
+    let mut feature = FeatureToken {
+        argsz: std::mem::size_of::<FeatureToken>() as u32,
+        // VFIO_DEVICE_FEATURE_SET | VFIO_DEVICE_FEATURE_PCI_VF_TOKEN
+        flags: (1 << 17) | 0,
+        uuid: *token,
+    };
+    // SAFETY: valid fd and a properly sized, live argument.
+    let ret = unsafe { libc::ioctl(vfio_device.as_raw_fd(), vfio_io(17), &mut feature) };
+    if ret < 0 {
+        return Err(DeviceManagerError::VfioCreate(
+            vfio_ioctls::VfioError::OpenDeviceCdev(io::Error::last_os_error()),
+        ));
+    }
+    Ok(vfio_device)
 }
 
 #[cfg(test)]

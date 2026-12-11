@@ -805,6 +805,7 @@ pub(crate) mod tests {
             x_nv_gpudirect_clique: None,
             x_exclude_mmap_bars: Box::new([]),
             iommufd_dev_id: None,
+            vf_token: None,
         }];
         vm_config.platform = Some(PlatformConfig {
             iommufd,
@@ -1301,6 +1302,7 @@ pub(crate) mod tests {
             x_nv_gpudirect_clique: None,
             x_exclude_mmap_bars: Box::new([]),
             iommufd_dev_id: None,
+            vf_token: None,
         };
 
         {
@@ -1902,6 +1904,7 @@ pub(crate) mod tests {
                     x_nv_gpudirect_clique: None,
                     x_exclude_mmap_bars: Box::new([]),
                     iommufd_dev_id: None,
+            vf_token: None,
                 },
             );
             let external_fds = vec![

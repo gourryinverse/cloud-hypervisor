@@ -1040,6 +1040,8 @@ pub(crate) struct VfioCommon {
     // Negotiated dirty bitmap granularity while DMA logging is active.
     dma_logging_page_size: Option<u64>,
     extended_caps: Vec<Arc<dyn PciExpressCapability + Send + Sync>>,
+    // Show the guest the device's SR-IOV capability, read-only.
+    keep_sriov: bool,
 }
 
 #[derive(Default)]
@@ -1047,6 +1049,7 @@ pub(crate) struct VfioCommonConfig {
     pub(crate) x_nv_gpudirect_clique: Option<u8>,
     pub(crate) x_exclude_mmap_bars: Box<[u8]>,
     pub(crate) extended_caps: Vec<Arc<dyn PciExpressCapability + Send + Sync>>,
+    pub(crate) keep_sriov: bool,
 }
 
 impl VfioCommon {
@@ -1241,6 +1244,7 @@ impl VfioCommon {
             migration_flags,
             dma_logging_page_size: None,
             extended_caps: config.extended_caps,
+            keep_sriov: config.keep_sriov,
         };
 
         let state: Option<VfioCommonState> = snapshot
@@ -1815,6 +1819,20 @@ impl VfioCommon {
             let cap_next: u16 = ((ext_cap_hdr >> 20) & 0xfff) as u16;
 
             match PciExpressCapabilityId::from(cap_id) {
+                // A PF whose VFs the host enables for another VM: its driver
+                // reads the VFs' count and layout, live and read-only (VFIO
+                // drops writes). It sees no VF BARs: the VFs are not its.
+                PciExpressCapabilityId::SingleRootIoVirtualization if self.keep_sriov => {
+                    for bar in 0..6u32 {
+                        self.patch_reg(
+                            ((current_offset + 0x24 + 4 * bar) / 4) as usize,
+                            0xffff_ffff,
+                            0,
+                            0xffff_ffff,
+                        );
+                    }
+                    last_kept_offset = Some(current_offset);
+                }
                 PciExpressCapabilityId::AlternativeRoutingIdentificationInterpretation
                 | PciExpressCapabilityId::ResizeableBar
                 | PciExpressCapabilityId::SingleRootIoVirtualization => match last_kept_offset {
@@ -2636,6 +2654,7 @@ impl VfioPciDevice {
         x_exclude_mmap_bars: Box<[u8]>,
         device_path: PathBuf,
         extended_caps: Vec<Arc<dyn PciExpressCapability + Send + Sync>>,
+        keep_sriov: bool,
     ) -> Result<Self, VfioPciError> {
         let vfio_wrapper = VfioDeviceWrapper::new(Arc::clone(&device));
 
@@ -2650,6 +2669,7 @@ impl VfioPciDevice {
                 x_nv_gpudirect_clique,
                 x_exclude_mmap_bars,
                 extended_caps,
+                keep_sriov,
             },
         )?;
 
@@ -4177,6 +4197,7 @@ mod tests {
             migration_flags,
             dma_logging_page_size: None,
             extended_caps: Vec::new(),
+            keep_sriov: false,
         }
     }
 

@@ -2783,7 +2783,7 @@ impl DeviceConfig {
         id=<device_id>,\
         pci_segment=<segment_id>,pci_device_id=<pci_slot>,\
         x_nv_gpudirect_clique=<clique_id>,\
-        x_exclude_mmap_bars=[<bar>...]\"";
+        x_exclude_mmap_bars=[<bar>...],vf_token=<uuid>\"";
 
     /// # Safety
     /// Live FDs named in the input must be exclusively owned by the caller.
@@ -2796,7 +2796,8 @@ impl DeviceConfig {
             .add("fd")
             .add_all(PciDeviceCommonConfig::OPTIONS_IOMMU)
             .add("x_nv_gpudirect_clique")
-            .add("x_exclude_mmap_bars");
+            .add("x_exclude_mmap_bars")
+            .add("vf_token");
         parser.parse(device).map_err(Error::ParseDevice)?;
 
         let pci_common = PciDeviceCommonConfig::parse(device)?;
@@ -2823,6 +2824,7 @@ impl DeviceConfig {
             x_nv_gpudirect_clique,
             x_exclude_mmap_bars,
             iommufd_dev_id: None,
+            vf_token: parser.get("vf_token"),
         })
     }
 
@@ -6579,6 +6581,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
             x_nv_gpudirect_clique: None,
             x_exclude_mmap_bars: Box::new([]),
             iommufd_dev_id: None,
+            vf_token: None,
         }
     }
 
@@ -7451,6 +7454,7 @@ id=\"{id}\",pci_segment={pci_segment},queue_sizes={queue_sizes}"
                 x_nv_gpudirect_clique: None,
                 x_exclude_mmap_bars: Box::new([]),
                 iommufd_dev_id: None,
+                vf_token: None,
             }],
             user_devices: vec![],
             vdpa: vec![],
